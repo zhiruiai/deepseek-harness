@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getEnvironmentData } from 'node:worker_threads'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   installRuntimeInterception,
   ResolutionRestartRequired,
@@ -349,6 +349,22 @@ describe('runtime resolution', { concurrent: false }, () => {
       packageDir: peerChoice,
       scope: 'installation',
     })
+  })
+
+  it.runIf(process.platform === 'win32')('resolves an installation directory once per generation', async () => {
+    const f = fixture()
+    const resolution = await resolutionOf(f)
+    const native = vi.spyOn(realpathSync, 'native')
+    try {
+      const registration = installRuntimeInterception(resolution)
+      registrations.push(registration)
+      const calls = () => native.mock.calls.filter(([path]) => path === f.installed)
+      expect(calls()).toHaveLength(1)
+      registration.replace(resolution)
+      expect(calls()).toHaveLength(2)
+    } finally {
+      native.mockRestore()
+    }
   })
 
   it('routes ESM and CommonJS through the same installation entry', async () => {

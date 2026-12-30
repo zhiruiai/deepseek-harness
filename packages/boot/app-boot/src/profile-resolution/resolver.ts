@@ -225,6 +225,14 @@ function realSpellings(path: string): string[] {
 }
 
 function canonicalPath(path: string): string {
+  if (process.platform === 'win32' && !('pkg' in process)) {
+    // Skip the component walk only when the native spelling matches exactly.
+    try {
+      if (realpathSync.native(path) === path) return path
+    } catch {
+      // Fall through to the JavaScript resolver, including on virtual filesystems.
+    }
+  }
   try {
     return realpathSync(path)
   } catch {
@@ -233,23 +241,30 @@ function canonicalPath(path: string): string {
   }
 }
 
-function prefixes(path: string): readonly string[] {
+function prefixes(path: string, realDir = canonicalPath(path)): readonly string[] {
   const configured = resolve(path) + sep
-  const canonical = canonicalPath(path) + sep
+  const canonical = realDir + sep
   return canonical === configured ? [configured] : [configured, canonical]
 }
 
 function compileResolution(resolution: RuntimeResolution): CompiledResolution {
+  const entries = new Map<string, CompiledEntry>()
+  const installationPaths = new Set<string>()
+  for (const entry of resolution.entries) {
+    const realDir = canonicalPath(entry.packageDir)
+    entries.set(entry.name, { ...entry, realDir })
+    if (entry.scope === 'installation') {
+      for (const path of prefixes(entry.packageDir, realDir)) installationPaths.add(path)
+    }
+  }
   return {
-    entries: new Map(resolution.entries.map(entry => [entry.name, { ...entry, realDir: canonicalPath(entry.packageDir) }])),
+    entries,
     bundlePlugins: new Map((resolution.bundlePlugins ?? []).map(plugin => [plugin.name, plugin.bundleDir])),
     profilesDir: resolution.profilesDir,
     profileDir: resolution.profileDir,
     profilePaths: prefixes(resolution.profilesDir),
     profile: resolution.profileDir === undefined ? [] : prefixes(resolution.profileDir),
-    installationPaths: [...new Set(resolution.entries
-      .filter(entry => entry.scope === 'installation')
-      .flatMap(entry => prefixes(entry.packageDir)))],
+    installationPaths: [...installationPaths],
     linkedPaths: resolution.linkedRoots.flatMap(root => prefixes(root.realPath)),
     localPackageNames: new Set(resolution.localPackageNames),
     esmRoutes: new Map(),
@@ -473,6 +488,7 @@ class MovedDirectories {
    * @param current The real directories the published resolution maps.
    */
   forget(current: readonly string[]): void {
+    if (this.targets.size === 0) return
     const active = new Set<string>()
     for (const dir of current) for (const spelling of spellings(dir)) active.add(spelling)
     for (const [key, value] of [...this.targets]) {
